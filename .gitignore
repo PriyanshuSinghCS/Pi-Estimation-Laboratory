@@ -1,0 +1,17 @@
+# Virtual environment — never commit this; it's recreated from requirements
+.venv/
+venv/
+
+# Python bytecode cache
+__pycache__/
+*.pyc
+
+# Editable-install / build artifacts
+*.egg-info/
+build/
+dist/
+
+# OS and editor cruft
+.DS_Store
+.vscode/
+.idea/
