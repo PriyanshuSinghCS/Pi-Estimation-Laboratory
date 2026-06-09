@@ -1,0 +1,8 @@
+# Third-party dependencies for the Pi Estimation Laboratory.
+# Phase 1 uses only the Python standard library, so there's nothing to install yet.
+# We'll add packages here as later phases need them — emerging from need, not upfront:
+#   matplotlib    plotting and convergence figures   (Phase 3)
+#   mpmath        arbitrary-precision arithmetic      (Phase 4)
+#   pandas        tidy benchmark data                 (Phase 5)
+#   pytest        the test suite                      (Phase 7)
+#   flask         the web application                 (Phase 8)
