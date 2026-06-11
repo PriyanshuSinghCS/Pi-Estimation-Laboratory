@@ -23,7 +23,7 @@ it never disturbs global precision state.
 """
 
 import mpmath
-
+from pi_lab.core.base import PiEstimator
 
 def estimate_pi_chudnovsky(num_terms, dps=50):
     """Estimate π using `num_terms` terms of the Chudnovsky series at `dps` digits.
@@ -58,3 +58,24 @@ def estimate_pi_chudnovsky(num_terms, dps=50):
 
         # π = 426880·√10005 / S
         return 426880 * mpmath.sqrt(10005) / series_sum
+    
+class ChudnovskyEstimator(PiEstimator):
+    """Chudnovsky's series as a PiEstimator.
+
+    Wraps `estimate_pi_chudnovsky`. Architecturally identical to RamanujanEstimator
+    -- arbitrary precision, dps in the constructor, mpf return -- differing only in
+    the name and the delegated function. (Mathematically it is the faster series,
+    ~14 digits/term, but that speed lives entirely inside the untouched function.)
+    """
+
+    name = "Chudnovsky"
+    effort_unit = "terms"
+    uses_arbitrary_precision = True
+    # is_stochastic and produces_bounds stay False: deterministic, single value.
+
+    def __init__(self, dps: int = 50):
+        # Decimal places of precision for the mpf result; passed to estimate().
+        self.dps = dps
+
+    def estimate(self, n: int) -> mpmath.mpf:
+        return estimate_pi_chudnovsky(n, dps=self.dps)
