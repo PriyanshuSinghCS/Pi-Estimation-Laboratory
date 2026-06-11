@@ -17,7 +17,7 @@ variable centered on π, not a fixed number — which is why we accept an option
 """
 
 import random
-
+from pi_lab.core.base import PiEstimator
 
 def estimate_pi_monte_carlo(num_samples, seed=None):
     """Estimate π by throwing `num_samples` random darts at the unit square.
@@ -55,3 +55,26 @@ def estimate_pi_monte_carlo(num_samples, seed=None):
 
     # fraction inside ≈ π/4, so 4 × fraction estimates π.
     return 4 * inside_count / num_samples
+
+class MonteCarloEstimator(PiEstimator):
+    """Dartboard Monte Carlo as a PiEstimator.
+
+    Wraps `estimate_pi_monte_carlo`. The per-call `seed` of the function becomes
+    per-INSTANCE configuration here, so the runtime call `estimate(n)` is uniform
+    across all estimators while remaining reproducible for a fixed seed. Producing
+    the statistics over many seeds is the experiment layer's job, not this class's.
+    """
+
+    name = "Monte Carlo"
+    effort_unit = "samples"
+    is_stochastic = True
+    # produces_bounds and uses_arbitrary_precision stay False: Monte Carlo has
+    # statistical uncertainty (a confidence interval), not a deterministic bracket
+    # on pi the way Archimedes does, and it returns a plain float.
+
+    def __init__(self, seed: int | None = None):
+        # Store the seed as instance state; it is passed through on every estimate.
+        self.seed = seed
+
+    def estimate(self, n: int) -> float:
+        return estimate_pi_monte_carlo(n, seed=self.seed)
