@@ -27,7 +27,7 @@ uses mpmath and RETURNS AN mpf. Precision is set by `dps` and scoped with workdp
 """
 
 import mpmath
-
+from pi_lab.core.base import PiEstimator
 
 def estimate_pi_gauss_legendre(num_iterations, dps=50):
     """Estimate π with `num_iterations` Gauss–Legendre iterations at `dps` digits.
@@ -62,3 +62,26 @@ def estimate_pi_gauss_legendre(num_iterations, dps=50):
             a, b = a_next, b_next
 
         return (a + b) ** 2 / (4 * t)
+    
+class GaussLegendreEstimator(PiEstimator):
+    """Gauss-Legendre (Brent-Salamin AGM) as a PiEstimator.
+
+    Wraps `estimate_pi_gauss_legendre`. Same arbitrary-precision shape as the
+    Ramanujan/Chudnovsky estimators -- dps in the constructor, mpf return -- but
+    its effort is measured in AGM ITERATIONS, not series terms, and it converges
+    QUADRATICALLY (digits roughly double each iteration). That convergence speed
+    lives entirely inside the untouched function; the contract sees only the
+    effort_unit and the delegated call.
+    """
+
+    name = "Gauss-Legendre"
+    effort_unit = "iterations"
+    uses_arbitrary_precision = True
+    # is_stochastic and produces_bounds stay False: deterministic, single value.
+
+    def __init__(self, dps: int = 50):
+        # Decimal places of precision for the mpf result; passed to estimate().
+        self.dps = dps
+
+    def estimate(self, n: int) -> mpmath.mpf:
+        return estimate_pi_gauss_legendre(n, dps=self.dps)
