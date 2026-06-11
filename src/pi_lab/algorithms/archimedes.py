@@ -29,6 +29,7 @@ Unlike Monte Carlo, this method is fully deterministic — no seeds, identical e
 """
 
 import math
+from pi_lab.core.base import PiEstimator
 
 
 def archimedes_bounds(num_doublings, stable=True):
@@ -75,3 +76,32 @@ def estimate_pi_archimedes(num_doublings, stable=True):
     """
     lower, upper = archimedes_bounds(num_doublings, stable=stable)
     return (lower + upper) / 2
+
+class ArchimedesEstimator(PiEstimator):
+    """Archimedes' polygon doubling as a PiEstimator.
+
+    Wraps `estimate_pi_archimedes` (the midpoint) and `archimedes_bounds` (the
+    bracket). First estimator to expose the bounds() capability: it sets
+    produces_bounds=True and overrides bounds() to delegate to archimedes_bounds.
+    The stable/naive recurrence choice is per-instance configuration, passed to
+    both delegated functions, so the runtime calls estimate(n) and bounds(n) stay
+    uniform.
+    """
+
+    name = "Archimedes"
+    effort_unit = "doublings"
+    produces_bounds = True
+    # is_stochastic and uses_arbitrary_precision stay False: deterministic, float.
+
+    def __init__(self, stable: bool = True):
+        # Selects the numerically stable recurrence (default) vs the naive,
+        # cancellation-prone one; passed through to both estimate() and bounds().
+        self.stable = stable
+
+    def estimate(self, n: int) -> float:
+        # n = number of doublings; n=0 is the starting hexagon (valid for Archimedes).
+        return estimate_pi_archimedes(n, stable=self.stable)
+
+    def bounds(self, n: int) -> tuple[float, float]:
+        # Overrides the base stub: pi is bracketed by inscribed/circumscribed polygons.
+        return archimedes_bounds(n, stable=self.stable)
