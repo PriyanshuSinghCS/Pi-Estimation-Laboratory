@@ -20,7 +20,7 @@ deterministic — no seeds.
 """
 
 import math
-
+from pi_lab.core.base import PiEstimator
 
 def estimate_pi_nilakantha(num_terms):
     """Estimate π with the leading 3 plus `num_terms` Nilakantha correction terms.
@@ -45,3 +45,21 @@ def estimate_pi_nilakantha(num_terms):
         # integers. This line is a direct translation of the series formula.
         total += (-1) ** (k + 1) * 4 / (m * (m + 1) * (m + 2))
     return total
+
+class NilakanthaEstimator(PiEstimator):
+    """Nilakantha series as a PiEstimator.
+
+    A thin adapter over `estimate_pi_nilakantha`, identical in structure to
+    LeibnizEstimator: the free function stays the single source of truth, and
+    this class only wraps it in the uniform interface. The ONLY metadata that
+    differs from Leibniz is the name -- both are deterministic float series
+    measured in terms -- which is why this conversion adds no new contract surface.
+    """
+
+    name = "Nilakantha"
+    effort_unit = "terms"
+    # is_stochastic, produces_bounds, uses_arbitrary_precision all stay False:
+    # like Leibniz, Nilakantha is deterministic, gives no bracket, returns a float.
+
+    def estimate(self, n: int) -> float:
+        return estimate_pi_nilakantha(n)
