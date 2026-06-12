@@ -28,6 +28,7 @@ uses mpmath and RETURNS AN mpf. Precision is set by `dps` and scoped with workdp
 
 import mpmath
 from pi_lab.core.base import PiEstimator
+from pi_lab.core.registry import register
 
 def estimate_pi_gauss_legendre(num_iterations, dps=50):
     """Estimate π with `num_iterations` Gauss–Legendre iterations at `dps` digits.
@@ -62,7 +63,8 @@ def estimate_pi_gauss_legendre(num_iterations, dps=50):
             a, b = a_next, b_next
 
         return (a + b) ** 2 / (4 * t)
-    
+
+@register    
 class GaussLegendreEstimator(PiEstimator):
     """Gauss-Legendre (Brent-Salamin AGM) as a PiEstimator.
 

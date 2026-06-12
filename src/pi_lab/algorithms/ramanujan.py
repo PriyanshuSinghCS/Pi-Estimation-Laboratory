@@ -20,6 +20,7 @@ scoped with mpmath.workdps, so calling this never disturbs global precision stat
 
 import mpmath
 from pi_lab.core.base import PiEstimator
+from pi_lab.core.registry import register
 
 def estimate_pi_ramanujan(num_terms, dps=50):
     """Estimate π using `num_terms` terms of Ramanujan's series at `dps` digits.
@@ -54,7 +55,7 @@ def estimate_pi_ramanujan(num_terms, dps=50):
         # 1/π = (2√2 / 9801) · S   =>   π = 9801 / (2√2 · S)
         return 9801 / (2 * mpmath.sqrt(2) * series_sum)
     
-
+@register
 class RamanujanEstimator(PiEstimator):
     """Ramanujan's series as a PiEstimator.
 

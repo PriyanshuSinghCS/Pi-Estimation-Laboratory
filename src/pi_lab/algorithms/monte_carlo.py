@@ -18,6 +18,7 @@ variable centered on π, not a fixed number — which is why we accept an option
 
 import random
 from pi_lab.core.base import PiEstimator
+from pi_lab.core.registry import register
 
 def estimate_pi_monte_carlo(num_samples, seed=None):
     """Estimate π by throwing `num_samples` random darts at the unit square.
@@ -56,6 +57,7 @@ def estimate_pi_monte_carlo(num_samples, seed=None):
     # fraction inside ≈ π/4, so 4 × fraction estimates π.
     return 4 * inside_count / num_samples
 
+@register
 class MonteCarloEstimator(PiEstimator):
     """Dartboard Monte Carlo as a PiEstimator.
 

@@ -16,6 +16,7 @@ exactly why it's the perfect first algorithm: it makes the idea of "convergence
 speed" something you can feel.
 """
 from pi_lab.core.base import PiEstimator
+from pi_lab.core.registry import register
 
 def estimate_pi_leibniz(num_terms):
     """Estimate π by summing the first `num_terms` terms of the Gregory–Leibniz series.
@@ -51,6 +52,7 @@ def estimate_pi_leibniz(num_terms):
     # The series converges to π/4, so scale up by 4 to estimate π itself.
     return 4 * partial_sum
 
+@register
 class LeibnizEstimator(PiEstimator):
     """Gregory-Leibniz series as a PiEstimator.
 

@@ -21,6 +21,7 @@ deterministic — no seeds.
 
 import math
 from pi_lab.core.base import PiEstimator
+from pi_lab.core.registry import register
 
 def estimate_pi_nilakantha(num_terms):
     """Estimate π with the leading 3 plus `num_terms` Nilakantha correction terms.
@@ -46,6 +47,7 @@ def estimate_pi_nilakantha(num_terms):
         total += (-1) ** (k + 1) * 4 / (m * (m + 1) * (m + 2))
     return total
 
+@register
 class NilakanthaEstimator(PiEstimator):
     """Nilakantha series as a PiEstimator.
 

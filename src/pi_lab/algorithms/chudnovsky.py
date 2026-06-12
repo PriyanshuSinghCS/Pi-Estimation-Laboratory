@@ -24,6 +24,7 @@ it never disturbs global precision state.
 
 import mpmath
 from pi_lab.core.base import PiEstimator
+from pi_lab.core.registry import register
 
 def estimate_pi_chudnovsky(num_terms, dps=50):
     """Estimate π using `num_terms` terms of the Chudnovsky series at `dps` digits.
@@ -58,7 +59,8 @@ def estimate_pi_chudnovsky(num_terms, dps=50):
 
         # π = 426880·√10005 / S
         return 426880 * mpmath.sqrt(10005) / series_sum
-    
+
+@register    
 class ChudnovskyEstimator(PiEstimator):
     """Chudnovsky's series as a PiEstimator.
 

@@ -30,6 +30,7 @@ Unlike Monte Carlo, this method is fully deterministic — no seeds, identical e
 
 import math
 from pi_lab.core.base import PiEstimator
+from pi_lab.core.registry import register
 
 
 def archimedes_bounds(num_doublings, stable=True):
@@ -77,6 +78,7 @@ def estimate_pi_archimedes(num_doublings, stable=True):
     lower, upper = archimedes_bounds(num_doublings, stable=stable)
     return (lower + upper) / 2
 
+@register
 class ArchimedesEstimator(PiEstimator):
     """Archimedes' polygon doubling as a PiEstimator.
 
