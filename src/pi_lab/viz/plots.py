@@ -3,6 +3,7 @@ from __future__ import annotations
 from matplotlib.figure import Figure
 
 from pi_lab.viz.dataprep import PlotSpec
+from pi_lab.viz import theme
 
 
 # The only role-based rendering: measured points get markers; every other role
@@ -30,7 +31,8 @@ def render(spec: PlotSpec) -> Figure:
     ax.set_yscale(spec.axes.y_scale)
 
     for s in spec.series:
-        ax.plot(s.x, s.y, label=s.label, **_ROLE_STYLE.get(s.role, {}))
+        ax.plot(s.x, s.y, color=theme.color_for(s.style_key),
+                label=s.label, **_ROLE_STYLE.get(s.role, {}))
 
     for a in spec.annotations:
         ax.annotate(a.text, xy=(a.x, a.y))
@@ -43,6 +45,7 @@ def render(spec: PlotSpec) -> Figure:
 
 if __name__ == "__main__":
     from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.colors import to_hex
     from pi_lab.viz.dataprep import Annotation, Axes, Series
 
     def _approx_seq(a, b, tol=1e-9):
@@ -68,7 +71,8 @@ if __name__ == "__main__":
     assert line.get_label() == "demo"
     assert _approx_seq(line.get_xdata(), (1.0, 10.0, 100.0, 1000.0))
     assert _approx_seq(line.get_ydata(), (1.0, 0.1, 0.01, 0.001))
-    assert line.get_marker() == "o"                              # measured -> markers
+    assert line.get_marker() == "o"   
+    assert to_hex(line.get_color()) == theme.CLASS_COLORS["sublinear"].lower()                           # measured -> markers
     assert any(t.get_text() == "slope ~ -1" for t in ax.texts)   # annotation rendered
     assert ax.get_legend() is not None
 
