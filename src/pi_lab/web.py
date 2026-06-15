@@ -30,10 +30,14 @@ this step minimal.
 
 from __future__ import annotations
 
-from flask import Flask, render_template_string
+from flask import Flask, render_template_string, request
 
 from pi_lab.core.registry import all_estimators
-from pi_lab.dossier import all_dossiers
+from pi_lab.dossier import all_dossiers, dossier_for
+from pi_lab.experiments.comparison import PROFILES
+from pi_lab.experiments.measurement import measure
+from pi_lab.viz.dataprep import convergence_spec, orbital_spec
+from pi_lab.viz.plotly_renderer import to_plotly_figure
 
 
 # A deliberately tiny landing page: dark, in the observatory's voice, listing the seven
@@ -76,6 +80,37 @@ _LANDING_TEMPLATE = """<!doctype html>
 </body>
 </html>
 """
+
+
+# Maps the `view` query parameter to the neutral-spec producer it selects. The two
+# producers share a signature, so the route dispatches through this table.
+_VIEW_SPECS = {
+    "cartesian": convergence_spec,
+    "orbital": orbital_spec,
+}
+
+
+def _convergence_payload(cls: type, view: str) -> dict:
+    """Run the convergence pipeline for one estimator class in one view.
+
+    Assumes the caller has validated that `cls` is chartable (registered AND present
+    in PROFILES) and that `view` is one of `_VIEW_SPECS`. Performs construction,
+    measurement, spec building, and rendering -- no Flask, no validation -- reusing
+    the same run recipe (`PROFILES`) the comparison study uses, so the chart's effort
+    range and precision match it. Returns the computed part of the response: the
+    figure plus the metadata used (the convergence class and the effort unit).
+    """
+    name = cls.name
+    profile = PROFILES[name]                                  # construct_kwargs, efforts, measure_dps
+    convergence_class = dossier_for(name).convergence_class   # the dossier is the class authority
+    estimator = cls(**profile.construct_kwargs)
+    curve = measure(estimator, profile.efforts, dps=profile.measure_dps)
+    spec = _VIEW_SPECS[view](curve, convergence_class, label=name, effort_unit=cls.effort_unit)
+    return {
+        "convergence_class": convergence_class,
+        "effort_unit": cls.effort_unit,
+        "figure": to_plotly_figure(spec),
+    }
 
 
 def create_app(config: dict | None = None) -> Flask:
@@ -128,6 +163,35 @@ def create_app(config: dict | None = None) -> Flask:
                 "arbitrary_precision": cls.uses_arbitrary_precision,
             })
         return {"estimators": estimators}
+
+    @app.get("/api/convergence")
+    def api_convergence():
+        """Plotly figure for one estimator's convergence, cartesian or orbital.
+
+        Thin adapter: validate the query parameters, resolve the estimator, call the
+        existing pipeline (measure -> convergence_spec/orbital_spec -> to_plotly_figure)
+        via `_convergence_payload`, and return JSON. It computes no mathematics. The
+        `view` parameter is optional and defaults to "cartesian". Validation order: a
+        missing `estimator` or an invalid `view` is 400; a well-formed request that
+        names an estimator with no chart is 404.
+        """
+        name = request.args.get("estimator", "")
+        if not name:
+            return {"error": "query parameter 'estimator' is required"}, 400
+        view = request.args.get("view", "cartesian")
+        if view not in _VIEW_SPECS:
+            return {
+                "error": "view must be 'cartesian' or 'orbital'",
+                "valid_views": sorted(_VIEW_SPECS),
+            }, 400
+        # Chartable = registered AND has a run recipe in PROFILES (currently all seven).
+        chartable = {c.name: c for c in all_estimators() if c.name in PROFILES}
+        if name not in chartable:
+            return {
+                "error": f"unknown estimator {name!r}",
+                "valid_estimators": sorted(chartable),
+            }, 404
+        return {"estimator": name, "view": view, **_convergence_payload(chartable[name], view)}
 
     return app
 
@@ -186,9 +250,58 @@ if __name__ == "__main__":
     assert by["Gregory-Leibniz"]["convergence_class"] == "sublinear"
     assert by["Gauss-Legendre"]["convergence_class"] == "superlinear"
 
+    # 6. Convergence endpoint -- a valid cartesian request.
+    r = client.get("/api/convergence?estimator=Gregory-Leibniz&view=cartesian")
+    assert r.status_code == 200, r.status_code
+    assert "application/json" in r.content_type, r.content_type
+    j = r.get_json()
+    assert j["estimator"] == "Gregory-Leibniz" and j["view"] == "cartesian"
+    assert j["convergence_class"] == "sublinear" and j["effort_unit"] == "terms"
+    assert j["figure"]["data"][0]["type"] == "scatter"
+    assert j["figure"]["layout"]["xaxis"]["type"] == "log"
+    assert j["figure"]["layout"]["yaxis"]["type"] == "log"
+
+    # 7. A valid orbital request -> a scatterpolar figure with a log radial axis.
+    j = client.get("/api/convergence?estimator=Gregory-Leibniz&view=orbital").get_json()
+    assert j["view"] == "orbital"
+    assert j["figure"]["data"][0]["type"] == "scatterpolar"
+    assert j["figure"]["layout"]["polar"]["radialaxis"]["type"] == "log"
+    assert "xaxis" not in j["figure"]["layout"]
+
+    # 8. The view parameter defaults to cartesian.
+    j = client.get("/api/convergence?estimator=Ramanujan").get_json()
+    assert j["view"] == "cartesian" and j["figure"]["data"][0]["type"] == "scatter"
+
+    # 9. A missing estimator -> 400.
+    r = client.get("/api/convergence")
+    assert r.status_code == 400 and "error" in r.get_json()
+
+    # 10. An invalid view -> 400, with the allowed values.
+    r = client.get("/api/convergence?estimator=Ramanujan&view=spiral")
+    assert r.status_code == 400
+    assert r.get_json()["valid_views"] == ["cartesian", "orbital"]
+
+    # 11. An unknown estimator -> 404, with the chartable names.
+    r = client.get("/api/convergence?estimator=Squircle")
+    assert r.status_code == 404
+    body404 = r.get_json()
+    assert "Squircle" in body404["error"] and "Ramanujan" in body404["valid_estimators"]
+
+    # 12. The endpoint's figure equals the direct pipeline output -- the adapter adds
+    #     nothing. Archimedes is deterministic, so the two curves coincide exactly.
+    cls = {c.name: c for c in all_estimators()}["Archimedes"]
+    prof = PROFILES["Archimedes"]
+    cc = dossier_for("Archimedes").convergence_class
+    curve = measure(cls(**prof.construct_kwargs), prof.efforts, dps=prof.measure_dps)
+    direct_cart = to_plotly_figure(convergence_spec(curve, cc, label="Archimedes", effort_unit=cls.effort_unit))
+    direct_orb = to_plotly_figure(orbital_spec(curve, cc, label="Archimedes", effort_unit=cls.effort_unit))
+    assert client.get("/api/convergence?estimator=Archimedes&view=cartesian").get_json()["figure"] == direct_cart
+    assert client.get("/api/convergence?estimator=Archimedes&view=orbital").get_json()["figure"] == direct_orb
+
     names = [e["name"] for e in cat]
     print("web.py: all sanity checks passed")
-    print("  GET /health         -> 200 {'status': 'ok'} (application/json)")
-    print(f"  GET /               -> 200 HTML ({len(body)} bytes)")
-    print(f"  GET /api/estimators -> 200 JSON ({len(cat)} estimators)")
-    print(f"  catalog: {names}")
+    print("  GET /health             -> 200  {'status': 'ok'}")
+    print(f"  GET /                   -> 200  HTML ({len(body)} bytes)")
+    print(f"  GET /api/estimators     -> 200  JSON ({len(cat)} estimators)")
+    print("  GET /api/convergence    -> 200  cartesian=scatter(log/log), orbital=scatterpolar(log r)")
+    print("  /api/convergence errors -> missing=400, bad view=400, unknown=404")
