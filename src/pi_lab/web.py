@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from flask import Flask, render_template_string
 
+from pi_lab.core.registry import all_estimators
 from pi_lab.dossier import all_dossiers
 
 
@@ -101,6 +102,33 @@ def create_app(config: dict | None = None) -> Flask:
         """Landing page; also proves the web layer can reach the dossier/registry."""
         return render_template_string(_LANDING_TEMPLATE, dossiers=all_dossiers())
 
+    @app.get("/api/estimators")
+    def api_estimators() -> dict:
+        """Catalog of every registered estimator.
+
+        Joins each estimator class's runtime metadata (effort unit, capability flags)
+        with its dossier content (convergence class, discoverer, year, formula,
+        description), keyed by name. The registry decides the list and its order;
+        this view only shapes JSON -- it computes nothing and mutates nothing.
+        """
+        content = {d.name: d for d in all_dossiers()}
+        estimators = []
+        for cls in all_estimators():  # registry-authoritative list and ordering
+            d = content[cls.name]
+            estimators.append({
+                "name": cls.name,
+                "effort_unit": cls.effort_unit,
+                "convergence_class": d.convergence_class,
+                "discoverer": d.discoverer,
+                "year": d.year,
+                "formula": d.formula,
+                "description": d.description,
+                "stochastic": cls.is_stochastic,
+                "produces_bounds": cls.produces_bounds,
+                "arbitrary_precision": cls.uses_arbitrary_precision,
+            })
+        return {"estimators": estimators}
+
     return app
 
 
@@ -132,8 +160,35 @@ if __name__ == "__main__":
     other = create_app({"TESTING": True})
     assert other is not app and other.config["TESTING"] is True
 
-    names = [d.name for d in all_dossiers()]
+    # 5. Catalog endpoint: a JSON object with one entry per registered estimator,
+    #    each class's runtime metadata joined with its dossier content.
+    r = client.get("/api/estimators")
+    assert r.status_code == 200, r.status_code
+    assert "application/json" in r.content_type, r.content_type
+    payload = r.get_json()
+    assert set(payload) == {"estimators"}, set(payload)
+    cat = payload["estimators"]
+    assert [e["name"] for e in cat] == sorted(d.name for d in all_dossiers())
+    fields = {"name", "effort_unit", "convergence_class", "discoverer", "year",
+              "formula", "description", "stochastic", "produces_bounds",
+              "arbitrary_precision"}
+    for e in cat:
+        assert set(e) == fields, set(e) ^ fields
+        assert isinstance(e["name"], str) and e["name"]
+        assert isinstance(e["effort_unit"], str) and e["effort_unit"]
+        assert e["convergence_class"] in {"sublinear", "linear", "superlinear"}
+        assert all(isinstance(e[f], bool)
+                   for f in ("stochastic", "produces_bounds", "arbitrary_precision"))
+    by = {e["name"]: e for e in cat}
+    assert by["Monte Carlo"]["stochastic"] is True
+    assert by["Archimedes"]["produces_bounds"] is True
+    assert by["Ramanujan"]["arbitrary_precision"] is True
+    assert by["Gregory-Leibniz"]["convergence_class"] == "sublinear"
+    assert by["Gauss-Legendre"]["convergence_class"] == "superlinear"
+
+    names = [e["name"] for e in cat]
     print("web.py: all sanity checks passed")
-    print("  GET /health -> 200 {'status': 'ok'} (application/json)")
-    print(f"  GET /        -> 200 HTML ({len(body)} bytes)")
-    print(f"  landing lists {len(names)} algorithms: {names}")
+    print("  GET /health         -> 200 {'status': 'ok'} (application/json)")
+    print(f"  GET /               -> 200 HTML ({len(body)} bytes)")
+    print(f"  GET /api/estimators -> 200 JSON ({len(cat)} estimators)")
+    print(f"  catalog: {names}")
