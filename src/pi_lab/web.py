@@ -39,60 +39,43 @@ from pi_lab.viz.dataprep import convergence_spec, orbital_spec
 from pi_lab.viz.plotly_renderer import to_plotly_figure
 
 
-# The observatory page: one self-contained HTML document (dark-space CSS + vanilla JS,
-# Plotly.js from a CDN) returned verbatim -- NOT a Jinja template, so its JS/CSS braces
-# are literal. It holds no algorithm data; on load it fetches the existing JSON APIs and
-# composites the seven algorithms into one figure (a polar "orrery" of phase-offset
-# spirals, or an unrolled log-log comparison). The web layer stays a thin adapter.
+# The homepage: a single, self-contained HTML document (dark-space CSS + vanilla JS,
+# HTML5 Canvas, NO charting library) returned verbatim -- NOT a Jinja template, so its
+# JS/CSS braces are literal. It holds no algorithm data; on load it fetches the existing
+# JSON APIs (`/api/estimators` for the roster + dossier, `/api/convergence` for each
+# algorithm's error array) and renders the Convergence Orrery on a <canvas>. The web
+# layer stays a thin adapter.
 _DASHBOARD_TEMPLATE = """<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>The Convergence Orrery</title>
-  <!-- Plotly.js from CDN (pinned; bump the version freely). -->
-  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
   <style>
     :root {
       color-scheme: dark;
       --fg: #e8ecf6; --muted: #8b93a7; --dim: #5a627a;
-      --panel: rgba(12, 16, 28, 0.82); --line: rgba(255, 255, 255, 0.10);
+      --panel: rgba(12, 16, 28, 0.85); --line: rgba(255, 255, 255, 0.10);
     }
     * { box-sizing: border-box; }
     html, body { height: 100%; }
     body { margin: 0; overflow: hidden; color: var(--fg);
            font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
-           background: radial-gradient(ellipse at 50% 32%, #0a1024 0%, #04060f 58%, #020308 100%), #020308; }
+           background: radial-gradient(ellipse at 50% 35%, #0a1024 0%, #04060f 60%, #020308 100%), #020308; }
 
-    .starfield { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
-    .starfield .star { position: absolute; border-radius: 50%; background: #ffffff; }
-    .vignette { position: fixed; inset: 0; z-index: 1; pointer-events: none;
-                background: radial-gradient(ellipse at 50% 45%, rgba(0,0,0,0) 42%, rgba(0,0,0,0.6) 100%); }
+    /* The two stacked drawing layers: static starfield behind, animated orrery in front. */
+    #stars, #orrery { position: fixed; inset: 0; display: block; }
+    #stars { z-index: 0; }
+    #orrery { z-index: 1; }
 
-    .app { position: relative; z-index: 2; height: 100vh; display: flex; flex-direction: column;
-           padding: 1.4rem 2rem 0.9rem; }
-    header.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
-    h1 { font-weight: 300; letter-spacing: 0.05em; margin: 0; font-size: 1.55rem; }
-    .sub { color: var(--muted); margin: 0.25rem 0 0; font-size: 0.88rem; letter-spacing: 0.03em; }
+    .hud { position: fixed; top: 1.4rem; left: 2rem; z-index: 2; pointer-events: none; }
+    .hud h1 { font-weight: 300; letter-spacing: 0.05em; margin: 0; font-size: 1.55rem; }
+    .hud .sub { color: var(--muted); margin: 0.25rem 0 0; font-size: 0.88rem; letter-spacing: 0.03em; }
+    .status { position: fixed; bottom: 1rem; left: 2rem; z-index: 2; pointer-events: none;
+              color: var(--muted); font-size: 0.8rem; letter-spacing: 0.03em; }
 
-    .toggle { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
-    .toggle button { background: transparent; color: var(--muted); border: 0; padding: 0.5rem 1.15rem;
-                     font-size: 0.82rem; cursor: pointer; letter-spacing: 0.06em; transition: background 0.2s, color 0.2s; }
-    .toggle button.active { background: rgba(255, 255, 255, 0.10); color: var(--fg); }
-
-    .stage { position: relative; flex: 1; min-height: 0; }
-    #chart-wrap { position: absolute; inset: 0; }
-    #chart { position: absolute; inset: 0; }
-    #pi-core { position: absolute; left: 50%; top: 47%; transform: translate(-50%, -50%); z-index: 3;
-               pointer-events: none; font-size: 3.4rem; font-weight: 300; color: #eaf0ff;
-               text-shadow: 0 0 12px rgba(150,180,255,0.9), 0 0 30px rgba(110,150,255,0.7), 0 0 64px rgba(80,120,255,0.5);
-               animation: pipulse 4.2s ease-in-out infinite; }
-    @keyframes pipulse {
-      0%, 100% { opacity: 0.85; transform: translate(-50%, -50%) scale(1.0); }
-      50%      { opacity: 1.0;  transform: translate(-50%, -50%) scale(1.06); }
-    }
-
-    #dossier { position: absolute; top: 0; right: 0; height: 100%; width: 22rem; max-width: 88vw;
+    /* Dossier overlay card (reused from the previous homepage; populated on click). */
+    #dossier { position: fixed; top: 0; right: 0; height: 100%; width: 22rem; max-width: 88vw;
                transform: translateX(106%); transition: transform 0.35s ease; z-index: 4; pointer-events: none; }
     #dossier.open { transform: translateX(0); pointer-events: auto; }
     .card { background: var(--panel); border: 1px solid var(--line); border-radius: 1rem;
@@ -108,111 +91,227 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
                      padding: 0.75rem 0.85rem; margin: 1rem 0; overflow-x: auto; }
     .card .desc { color: #c8cfde; line-height: 1.55; margin: 0 0 1rem; font-size: 0.93rem; }
     .card .unit { color: var(--dim); font-size: 0.78rem; margin: 0; }
-
-    .status { color: var(--muted); font-size: 0.8rem; min-height: 1.1em; padding-top: 0.45rem; letter-spacing: 0.03em; }
-
-    /* Best-effort luminosity on the spiral/curve paths; harmless if the selector misses. */
-    #chart .main-svg g.trace path { filter: drop-shadow(0 0 3px rgba(170, 195, 255, 0.45)); }
   </style>
 </head>
 <body>
-  <div class="starfield" id="starfield"></div>
-  <div class="vignette"></div>
+  <canvas id="stars"></canvas>
+  <canvas id="orrery"></canvas>
 
-  <div class="app">
-    <header class="top">
-      <div>
-        <h1>The Convergence Orrery</h1>
-        <p class="sub">Seven algorithms orbiting &pi;</p>
-      </div>
-      <div class="toggle" role="group" aria-label="View mode">
-        <button type="button" data-mode="orrery" class="active">Orrery</button>
-        <button type="button" data-mode="unrolled">Unrolled</button>
-      </div>
-    </header>
-
-    <div class="stage">
-      <div id="chart-wrap">
-        <div id="chart"></div>
-        <div id="pi-core">&pi;</div>
-      </div>
-      <aside id="dossier"></aside>
-    </div>
-
-    <p class="status" id="status"></p>
+  <div class="hud">
+    <h1>The Convergence Orrery</h1>
+    <p class="sub">Seven algorithms orbiting &pi;</p>
   </div>
 
+  <aside id="dossier"></aside>
+  <p class="status" id="status"></p>
+
   <script>
-    // Phase 1 -- the observatory. Everything is composited in the browser from the two
-    // existing JSON APIs; no backend endpoint is added.
-    //   GET /api/estimators                      -> roster + dossier content
-    //   GET /api/convergence?estimator=&view=    -> ONE Plotly trace per algorithm.
-    // The seven orbital traces are merged into one polar figure (each spiral rotated
-    // into its own angular lane); the seven cartesian traces merge into one log-log
-    // comparison. Class colours mirror the engine theme so the dossier chip matches.
+    // The Convergence Orrery -- a Canvas observatory (no charting library). Powered by the
+    // existing JSON APIs:
+    //   GET /api/estimators                      -> the seven bodies: name (label),
+    //       convergence_class (colour + orbital band), and the full dossier payload.
+    //   GET /api/convergence?estimator=&view=orbital -> each algorithm's error array r[],
+    //       read as DATA (not via a chart library). From r[] we derive a "reach"
+    //       (-log10 min error ~ correct digits) and a "rate" (digits per step); reach +
+    //       convergence class set the orbit lane, rate sets the orbital speed.
     var CLASS_COLOURS = { sublinear: "#0072B2", linear: "#E69F00", superlinear: "#009E73" };
+    var CLASS_BAND = { superlinear: 0, linear: 1, sublinear: 2 };   // 0 = innermost band
+    var OMEGA_MIN = 0.16, OMEGA_MAX = 0.55;                          // rad/sec
 
-    var worlds = [];          // catalog from /api/estimators (index-aligned with traces)
-    var orbitalFig = null;    // merged polar figure
-    var cartesianFig = null;  // merged cartesian figure (built lazily on first unroll)
-    var mode = "orrery";
-    var highlighted = null;
-    var eventsBound = false;
+    var worlds = [];        // /api/estimators records, cached for the dossier
+    var bodies = [];        // scene state, one per algorithm
+    var hovered = -1;
+    var lastMouse = null;
 
-    var chart = document.getElementById("chart");
-    var piCore = document.getElementById("pi-core");
-    var dossier = document.getElementById("dossier");
-    var statusEl = document.getElementById("status");
+    var starsCanvas, starsCtx, orreryCanvas, octx, dossier, statusEl;
+    var stars = [];
+    var cx = 0, cy = 0, maxR = 0, dpr = 1;
+    var t0 = 0, raf = null;
 
-    function buildStars() {
-      var sf = document.getElementById("starfield");
-      var html = "";
-      for (var i = 0; i < 140; i++) {
-        var size = (Math.random() * 1.6 + 0.4).toFixed(2);
-        var x = (Math.random() * 100).toFixed(3);
-        var y = (Math.random() * 100).toFixed(3);
-        var op = (Math.random() * 0.7 + 0.2).toFixed(2);
-        html += '<span class="star" style="width:' + size + 'px;height:' + size + 'px;left:'
-              + x + '%;top:' + y + '%;opacity:' + op + ';"></span>';
-      }
-      sf.innerHTML = html;
+    function hexA(hex, a) {
+      var n = parseInt(hex.slice(1), 16);
+      return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
     }
 
-    // Merge the per-estimator figures (one trace each) into a single shared figure.
-    // For the polar view, rotate spiral i by i*(360/n) degrees so the seven occupy
-    // different orbital lanes instead of all starting at the same angle.
-    function mergeFigures(figures, isPolar) {
-      var n = figures.length;
-      var traces = [];
+    // ---- sizing / starfield (responsive) --------------------------------------
+    function fit() {
+      var w = window.innerWidth, h = window.innerHeight;
+      dpr = window.devicePixelRatio || 1;
+      [starsCanvas, orreryCanvas].forEach(function (cv) {
+        cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+        cv.style.width = w + "px"; cv.style.height = h + "px";
+      });
+      starsCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      cx = w / 2; cy = h / 2;
+      maxR = Math.min(w, h) * 0.5 - 70;
+      if (maxR < 80) { maxR = Math.max(60, Math.min(w, h) * 0.42); }
+      layoutLanes();
+      makeStars(w, h);
+      drawStars(w, h);
+    }
+
+    function makeStars(w, h) {
+      stars = [];
+      var n = Math.round(Math.min(280, (w * h) / 9000));
       for (var i = 0; i < n; i++) {
-        var src = figures[i].data[0];
-        var t = Object.assign({}, src);
-        t.line = Object.assign({}, src.line, { width: 2 });
-        t.marker = Object.assign({}, src.marker, { size: 6 });
-        t.opacity = 1;
-        if (isPolar && src.theta) {
-          var offset = i * (360 / n);
-          t.theta = src.theta.map(function (a) { return a + offset; });
-        }
-        traces.push(t);
+        stars.push({ x: Math.random() * w, y: Math.random() * h,
+                     r: Math.random() * 1.4 + 0.3, a: Math.random() * 0.7 + 0.2 });
       }
-      var layout = Object.assign({}, figures[0].layout);
-      delete layout.title;                       // the merged view is not one algorithm
-      layout.showlegend = true;
-      layout.legend = { orientation: "h", x: 0.5, xanchor: "center", y: -0.12,
-                        font: { color: "#cfd6e4", size: 11 } };
-      layout.paper_bgcolor = "rgba(0,0,0,0)";
-      layout.plot_bgcolor = "rgba(0,0,0,0)";
-      if (isPolar) {
-        layout.margin = { l: 40, r: 40, t: 20, b: 72 };
-      } else {
-        layout.margin = { l: 72, r: 30, t: 20, b: 72 };
-        layout.xaxis = Object.assign({}, layout.xaxis, { title: { text: "effort (log scale)" } });
-        layout.yaxis = Object.assign({}, layout.yaxis, { title: { text: "absolute error (log scale)" } });
-      }
-      return { data: traces, layout: layout };
     }
 
+    function drawStars(w, h) {
+      starsCtx.clearRect(0, 0, w, h);
+      starsCtx.fillStyle = "#ffffff";
+      for (var i = 0; i < stars.length; i++) {
+        var s = stars[i];
+        starsCtx.globalAlpha = s.a;
+        starsCtx.beginPath();
+        starsCtx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        starsCtx.fill();
+      }
+      starsCtx.globalAlpha = 1;
+    }
+
+    // ---- scene model ----------------------------------------------------------
+    // Each body's lane radius depends on the current maxR; ranks are fixed (set once
+    // from the convergence metrics), so layoutLanes() just re-spaces them on resize.
+    function layoutLanes() {
+      if (!bodies.length) { return; }
+      var innerR = Math.max(46, maxR * 0.18);
+      var step = (maxR - innerR) / Math.max(1, bodies.length - 1);
+      for (var i = 0; i < bodies.length; i++) {
+        bodies[i].radius = innerR + bodies[i].rank * step;
+      }
+    }
+
+    // Build bodies from the roster + the per-algorithm error arrays.
+    function buildBodies(records, rArrays) {
+      var metrics = records.map(function (rec, i) {
+        var pos = (rArrays[i] || []).filter(function (v) { return v > 0; });
+        var reach = 0, rate = 0;
+        if (pos.length) {
+          var mn = Math.min.apply(null, pos), mx = Math.max.apply(null, pos);
+          reach = -Math.log(mn) / Math.LN10;                                   // ~ correct digits
+          rate = (pos.length > 1 && mx > mn) ? (Math.log(mx / mn) / Math.LN10) / (pos.length - 1) : 0;
+        }
+        return { rec: rec, reach: reach, rate: rate };
+      });
+
+      // Order innermost -> outermost by (band asc, reach desc): superlinear inside, then
+      // linear by accuracy, then sublinear -- the convergence-order taxonomy as rings.
+      var order = metrics.slice().sort(function (a, b) {
+        var ba = CLASS_BAND[a.rec.convergence_class], bb = CLASS_BAND[b.rec.convergence_class];
+        return (ba !== bb) ? ba - bb : b.reach - a.reach;
+      });
+      var rankOf = {};
+      for (var k = 0; k < order.length; k++) { rankOf[order[k].rec.name] = k; }
+
+      var rates = metrics.map(function (m) { return m.rate; });
+      var minRate = Math.min.apply(null, rates), maxRate = Math.max.apply(null, rates);
+
+      bodies = metrics.map(function (m, i) {
+        var rateNorm = (maxRate > minRate) ? (m.rate - minRate) / (maxRate - minRate) : 0.5;
+        return {
+          name: m.rec.name,
+          color: CLASS_COLOURS[m.rec.convergence_class] || "#9aa3b8",
+          rank: rankOf[m.rec.name],
+          omega: OMEGA_MIN + rateNorm * (OMEGA_MAX - OMEGA_MIN),
+          angle0: i * (Math.PI * 2 / records.length),
+          radius: 0, x: 0, y: 0
+        };
+      });
+      layoutLanes();
+    }
+
+    // ---- hit testing (hover + click) ------------------------------------------
+    function nearestBody(mx, my) {
+      var best = -1, bestD = 18;   // px (CSS units; ctx is scaled by dpr)
+      for (var i = 0; i < bodies.length; i++) {
+        var dx = bodies[i].x - mx, dy = bodies[i].y - my;
+        var d = Math.sqrt(dx * dx + dy * dy);
+        if (d < bestD) { bestD = d; best = i; }
+      }
+      return best;
+    }
+
+    // ---- the animation loop ---------------------------------------------------
+    function frame(ts) {
+      if (!t0) { t0 = ts; }
+      var t = (ts - t0) / 1000;
+      var w = window.innerWidth, h = window.innerHeight;
+      octx.clearRect(0, 0, w, h);
+
+      // re-evaluate hover each frame so it tracks the moving bodies under a still cursor
+      if (lastMouse) {
+        hovered = nearestBody(lastMouse.x, lastMouse.y);
+        orreryCanvas.style.cursor = (hovered >= 0) ? "pointer" : "default";
+      }
+
+      // glowing pi at the centre
+      var pulse = 0.5 + 0.5 * Math.sin(t * 1.6);
+      var glowR = Math.max(40, maxR * 0.16) * (1 + 0.06 * pulse);
+      var g = octx.createRadialGradient(cx, cy, 0, cx, cy, glowR);
+      g.addColorStop(0, "rgba(185,208,255," + (0.55 + 0.25 * pulse) + ")");
+      g.addColorStop(0.4, "rgba(120,150,255,0.22)");
+      g.addColorStop(1, "rgba(80,120,255,0)");
+      octx.fillStyle = g;
+      octx.beginPath(); octx.arc(cx, cy, glowR, 0, Math.PI * 2); octx.fill();
+
+      octx.save();
+      octx.font = "300 " + Math.max(26, maxR * 0.17) + "px ui-sans-serif, system-ui, sans-serif";
+      octx.textAlign = "center"; octx.textBaseline = "middle";
+      octx.shadowColor = "rgba(150,180,255,0.9)"; octx.shadowBlur = 24;
+      octx.fillStyle = "#eaf0ff";
+      octx.fillText("π", cx, cy);
+      octx.restore();
+
+      // faint orbit rings (the distinct lanes)
+      for (var i = 0; i < bodies.length; i++) {
+        octx.beginPath();
+        octx.arc(cx, cy, bodies[i].radius, 0, Math.PI * 2);
+        octx.strokeStyle = (i === hovered) ? hexA(bodies[i].color, 0.5) : "rgba(255,255,255,0.06)";
+        octx.lineWidth = 1;
+        octx.stroke();
+      }
+
+      // bodies, trails and labels
+      for (var i = 0; i < bodies.length; i++) {
+        var b = bodies[i];
+        var ang = b.angle0 + b.omega * t;
+        b.x = cx + b.radius * Math.cos(ang);
+        b.y = cy + b.radius * Math.sin(ang);
+        var isH = (i === hovered);
+        var dim = (hovered >= 0 && !isH) ? 0.25 : 1.0;
+
+        octx.beginPath();
+        octx.arc(cx, cy, b.radius, ang - 0.55, ang);   // short trailing arc
+        octx.strokeStyle = hexA(b.color, 0.28 * dim);
+        octx.lineWidth = isH ? 3 : 2;
+        octx.stroke();
+
+        octx.save();
+        octx.globalAlpha = dim;
+        octx.shadowColor = b.color; octx.shadowBlur = isH ? 22 : 12;
+        octx.fillStyle = b.color;
+        octx.beginPath(); octx.arc(b.x, b.y, isH ? 9 : 6, 0, Math.PI * 2); octx.fill();
+        octx.restore();
+
+        var ux = Math.cos(ang), uy = Math.sin(ang);
+        octx.globalAlpha = isH ? 1 : 0.78 * dim;
+        octx.font = (isH ? "600 14" : "400 12") + "px ui-sans-serif, system-ui, sans-serif";
+        octx.fillStyle = isH ? "#ffffff" : "#cfd6e4";
+        octx.textAlign = (ux >= 0) ? "left" : "right";
+        octx.textBaseline = "middle";
+        octx.shadowColor = "rgba(0,0,0,0.85)"; octx.shadowBlur = 4;
+        octx.fillText(b.name, b.x + ux * 12, b.y + uy * 12);
+        octx.shadowBlur = 0; octx.globalAlpha = 1;
+      }
+
+      raf = requestAnimationFrame(frame);
+    }
+
+    // ---- dossier (reused; populated from the cached /api/estimators record) ----
     function showDossier(name) {
       var e = null;
       for (var i = 0; i < worlds.length; i++) { if (worlds[i].name === name) { e = worlds[i]; break; } }
@@ -243,79 +342,32 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
 
     function closeDossier() { dossier.classList.remove("open"); }
 
-    function setHighlight(cn) {
-      var n = chart.data ? chart.data.length : 0;
-      if (!n) { return; }
-      var op = [], lw = [];
-      for (var i = 0; i < n; i++) { op.push(i === cn ? 1 : 0.12); lw.push(i === cn ? 3.5 : 1.5); }
-      Plotly.restyle(chart, { "opacity": op, "line.width": lw });
-    }
-
-    function clearHighlight() {
-      var n = chart.data ? chart.data.length : 0;
-      if (!n) { return; }
-      var op = [], lw = [];
-      for (var i = 0; i < n; i++) { op.push(1); lw.push(2); }
-      Plotly.restyle(chart, { "opacity": op, "line.width": lw });
-    }
-
-    function bindEvents() {
-      if (eventsBound) { return; }
-      eventsBound = true;
-      chart.on("plotly_hover", function (ev) {
-        var cn = ev.points[0].curveNumber;
-        if (cn === highlighted) { return; }
-        highlighted = cn;
-        setHighlight(cn);
-      });
-      chart.on("plotly_unhover", function () {
-        highlighted = null;
-        clearHighlight();
-      });
-      chart.on("plotly_click", function (ev) {
-        showDossier(ev.points[0].data.name);
-      });
-    }
-
-    function draw() {
-      var fig = (mode === "orrery") ? orbitalFig : cartesianFig;
-      Plotly.react(chart, fig.data, fig.layout, { responsive: true, displayModeBar: false })
-        .then(function () { bindEvents(); });
-      piCore.style.display = (mode === "orrery") ? "" : "none";
-      highlighted = null;
-    }
-
-    function statusText() {
-      return (mode === "orrery")
-        ? "Seven algorithms spiralling toward π · hover to highlight · click for the dossier"
-        : "The same seven, unrolled · every spiral is a log–log convergence curve";
-    }
-
-    function updateToggle() {
-      var btns = document.querySelectorAll(".toggle button");
-      for (var i = 0; i < btns.length; i++) {
-        btns[i].classList.toggle("active", btns[i].getAttribute("data-mode") === mode);
-      }
-    }
-
-    function setMode(next) {
-      if (next === mode) { return; }
-      if (next === "unrolled" && !cartesianFig) {
-        statusEl.textContent = "Unrolling the orbits…";
-        Promise.all(worlds.map(function (e) {
-          return fetch("/api/convergence?estimator=" + encodeURIComponent(e.name) + "&view=cartesian")
-            .then(function (r) { return r.json(); });
-        })).then(function (res) {
-          cartesianFig = mergeFigures(res.map(function (j) { return j.figure; }), false);
-          mode = next; updateToggle(); draw(); statusEl.textContent = statusText();
-        }).catch(function (err) { statusEl.textContent = "Could not load the unrolled view: " + err.message; });
-        return;
-      }
-      mode = next; updateToggle(); draw(); statusEl.textContent = statusText();
-    }
-
+    // ---- boot -----------------------------------------------------------------
     function init() {
-      buildStars();
+      starsCanvas = document.getElementById("stars");
+      orreryCanvas = document.getElementById("orrery");
+      starsCtx = starsCanvas.getContext("2d");
+      octx = orreryCanvas.getContext("2d");
+      dossier = document.getElementById("dossier");
+      statusEl = document.getElementById("status");
+
+      orreryCanvas.addEventListener("mousemove", function (ev) {
+        var rect = orreryCanvas.getBoundingClientRect();
+        lastMouse = { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+      });
+      orreryCanvas.addEventListener("mouseleave", function () {
+        lastMouse = null; hovered = -1; orreryCanvas.style.cursor = "default";
+      });
+      orreryCanvas.addEventListener("click", function (ev) {
+        var rect = orreryCanvas.getBoundingClientRect();
+        var i = nearestBody(ev.clientX - rect.left, ev.clientY - rect.top);
+        if (i >= 0) { showDossier(bodies[i].name); } else { closeDossier(); }
+      });
+      window.addEventListener("resize", fit);
+
+      fit();                                   // size canvases + draw the starfield now
+      raf = requestAnimationFrame(frame);      // pi + starfield animate immediately
+
       statusEl.textContent = "Charting the observatory…";
       fetch("/api/estimators")
         .then(function (r) { return r.json(); })
@@ -323,21 +375,19 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
           worlds = data.estimators;
           return Promise.all(worlds.map(function (e) {
             return fetch("/api/convergence?estimator=" + encodeURIComponent(e.name) + "&view=orbital")
-              .then(function (r) { return r.json(); });
+              .then(function (r) { return r.json(); })
+              .then(function (j) { return j.figure.data[0].r; })   // reuse the error array
+              .catch(function () { return []; });                  // graceful per-body fallback
           }));
         })
-        .then(function (res) {
-          orbitalFig = mergeFigures(res.map(function (j) { return j.figure; }), true);
-          draw();
-          statusEl.textContent = statusText();
+        .then(function (rArrays) {
+          buildBodies(worlds, rArrays);
+          layoutLanes();
+          statusEl.textContent = "Seven algorithms orbiting π · hover to highlight · click for the dossier";
         })
-        .catch(function (err) { statusEl.textContent = "Could not load the orrery: " + err.message; });
-
-      var btns = document.querySelectorAll(".toggle button");
-      for (var i = 0; i < btns.length; i++) {
-        btns[i].addEventListener("click", function () { setMode(this.getAttribute("data-mode")); });
-      }
-      window.addEventListener("resize", function () { try { Plotly.Plots.resize(chart); } catch (e) {} });
+        .catch(function (err) {
+          statusEl.textContent = "Could not load the observatory: " + err.message;
+        });
     }
 
     init();
@@ -474,26 +524,28 @@ if __name__ == "__main__":
     assert "application/json" in r.content_type, r.content_type
     assert r.get_json() == {"status": "ok"}, r.get_json()
 
-    # 2. Observatory page: 200 HTML carrying the scaffold that wires to the two APIs.
-    #    All algorithm data is fetched and composited client-side, so it is NOT in the
-    #    server HTML; assert the observatory elements and the API/Plotly hooks instead.
+    # 2. Observatory homepage: 200 HTML carrying the Canvas observatory that wires to
+    #    the APIs. All algorithm data is fetched client-side, so it is NOT in the server
+    #    HTML; assert the canvas/animation elements and the API reuse, and assert that
+    #    Plotly is ABSENT from the homepage (it is reserved for later analysis views).
     r = client.get("/")
     assert r.status_code == 200, r.status_code
     assert "text/html" in r.content_type, r.content_type
     body = r.get_data(as_text=True)
     for marker in (
         "<title>The Convergence Orrery</title>",
-        "cdn.plot.ly/plotly",                  # Plotly.js from CDN
-        'id="starfield"', 'id="pi-core"',       # observatory: starfield + glowing pi
-        'data-mode="orrery"', 'data-mode="unrolled"',  # the global toggle
-        'id="chart"', 'id="dossier"',           # the polar field and the dossier card
-        "mergeFigures",                         # the seven traces merged client-side
-        "360 / n",                              # per-spiral phase offset into its own lane
-        "view=orbital", "view=cartesian",       # both views of the existing API
-        "/api/estimators", "/api/convergence",  # reuses the existing endpoints unchanged
-        "Plotly.react",                         # draws the merged figure
+        'id="stars"', 'id="orrery"',            # the two canvas layers (starfield + orrery)
+        "getContext",                            # HTML5 Canvas 2D rendering
+        "requestAnimationFrame",                 # the animation loop
+        'id="dossier"',                          # the dossier overlay card
+        "nearestBody",                           # hover / click hit-testing on the canvas
+        "fillText",                              # glowing pi glyph + algorithm labels
+        "/api/estimators",                       # roster + dossier content (one call)
+        "view=orbital",                          # convergence data reused (r[] -> lane + speed)
     ):
         assert marker in body, marker
+    for absent in ("cdn.plot.ly", "Plotly.react", "Plotly.newPlot", "scatterpolar"):
+        assert absent not in body, ("plotly leaked into homepage", absent)
 
     # 3. An unknown route -> 404 (routing is real; there is no catch-all).
     assert client.get("/does-not-exist").status_code == 404
