@@ -11,9 +11,9 @@ assets) without rework.
 
 Routes, by kind:
   * ops   GET /health          -> JSON liveness, monitorable, no engine dependency
-  * page  GET /                 -> the dashboard: one self-contained HTML document that
-                                   fetches the JSON APIs client-side and draws the
-                                   figure with Plotly.js (loaded from a CDN)
+  * page  GET /                 -> the observatory: one self-contained HTML document
+                                   that fetches the JSON APIs client-side and composites
+                                   the seven algorithms into one Plotly figure (CDN)
   * data  GET /api/estimators   -> the catalog (registry metadata joined with dossier)
           GET /api/convergence  -> a Plotly figure dict for one estimator and view,
                                    straight from measure -> spec -> to_plotly_figure
@@ -37,6 +37,7 @@ from pi_lab.experiments.comparison import PROFILES
 from pi_lab.experiments.measurement import measure
 from pi_lab.viz.dataprep import convergence_spec, orbital_spec
 from pi_lab.viz.plotly_renderer import to_plotly_figure
+from pi_lab.simulator import simulate_one, accuracy_analysis, TARGETS
 
 
 # The homepage: a single, self-contained HTML document (dark-space CSS + vanilla JS,
@@ -58,24 +59,32 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
       --panel: rgba(12, 16, 28, 0.85); --line: rgba(255, 255, 255, 0.10);
     }
     * { box-sizing: border-box; }
-    html, body { height: 100%; }
-    body { margin: 0; overflow: hidden; color: var(--fg);
+    html { height: 100%; }
+    body { margin: 0; min-height: 100%; overflow-x: hidden; color: var(--fg);
            font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
            background: radial-gradient(ellipse at 50% 35%, #0a1024 0%, #04060f 60%, #020308 100%), #020308; }
 
-    /* The two stacked drawing layers: static starfield behind, animated orrery in front. */
-    #stars, #orrery { position: fixed; inset: 0; display: block; }
+    /* The observatory is now a hero section (the first screenful); the page scrolls past it
+       to the Pi Simulator below. The two drawing layers fill the hero (absolute, not fixed),
+       so they no longer cover the simulator once the reader scrolls. */
+    .observatory { position: relative; height: 100vh; min-height: 30rem; overflow: hidden; }
+    #stars, #orrery { position: absolute; inset: 0; display: block; }
     #stars { z-index: 0; }
     #orrery { z-index: 1; }
 
-    .hud { position: fixed; top: 1.4rem; left: 2rem; z-index: 2; pointer-events: none; }
+    .hud { position: absolute; top: 1.4rem; left: 2rem; z-index: 2; pointer-events: none; }
     .hud h1 { font-weight: 300; letter-spacing: 0.05em; margin: 0; font-size: 1.55rem; }
     .hud .sub { color: var(--muted); margin: 0.25rem 0 0; font-size: 0.88rem; letter-spacing: 0.03em; }
-    .status { position: fixed; bottom: 1rem; left: 2rem; z-index: 2; pointer-events: none;
+    .status { position: absolute; bottom: 1rem; left: 2rem; z-index: 2; pointer-events: none;
               color: var(--muted); font-size: 0.8rem; letter-spacing: 0.03em; }
+    .scroll-cue { position: absolute; left: 50%; bottom: 1.1rem; transform: translateX(-50%); z-index: 2;
+                  color: var(--muted); font-size: 0.78rem; letter-spacing: 0.06em; text-align: center;
+                  pointer-events: none; animation: bob 2.4s ease-in-out infinite; }
+    @keyframes bob { 0%, 100% { transform: translateX(-50%) translateY(0); }
+                     50% { transform: translateX(-50%) translateY(6px); } }
 
     /* Dossier overlay card (reused from the previous homepage; populated on click). */
-    #dossier { position: fixed; top: 0; right: 0; height: 100%; width: 22rem; max-width: 88vw;
+    #dossier { position: absolute; top: 0; right: 0; height: 100%; width: 22rem; max-width: 88vw;
                transform: translateX(106%); transition: transform 0.35s ease; z-index: 4; pointer-events: none; }
     #dossier.open { transform: translateX(0); pointer-events: auto; }
     .card { background: var(--panel); border: 1px solid var(--line); border-radius: 1rem;
@@ -91,19 +100,90 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
                      padding: 0.75rem 0.85rem; margin: 1rem 0; overflow-x: auto; }
     .card .desc { color: #c8cfde; line-height: 1.55; margin: 0 0 1rem; font-size: 0.93rem; }
     .card .unit { color: var(--dim); font-size: 0.78rem; margin: 0; }
+    /* --- Pi Simulator + Accuracy Comparison: the primary, always-visible experience --- */
+    main.content { max-width: 60rem; margin: 0 auto; padding: 3rem 1.5rem 4.5rem; }
+    .tbtn { background: rgba(255,255,255,0.08); color: var(--fg); border: 1px solid var(--line);
+            border-radius: 0.5rem; padding: 0.55rem 1rem; font-size: 0.9rem; cursor: pointer; letter-spacing: 0.02em; }
+    .tbtn:hover { background: rgba(255,255,255,0.16); }
+    .tbtn:disabled { opacity: 0.55; cursor: progress; }
+    .sim-section { background: var(--panel); border: 1px solid var(--line); border-radius: 1rem;
+                   padding: 1.6rem 1.6rem 1.85rem; margin-bottom: 1.8rem; backdrop-filter: blur(8px); }
+    .sim-title { font-weight: 500; font-size: 1.5rem; margin: 0 0 0.35rem; letter-spacing: 0.02em; }
+    .sim-lead { color: var(--muted); font-size: 0.92rem; margin: 0 0 1.3rem; line-height: 1.55; max-width: 46rem; }
+    .sim-controls { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 1rem; margin-bottom: 1.3rem; }
+    .sim-controls label { color: var(--muted); font-size: 0.82rem; display: flex; flex-direction: column; gap: 0.35rem; }
+    .sim-controls select { background: rgba(255,255,255,0.06); color: var(--fg); border: 1px solid var(--line);
+                           border-radius: 0.5rem; padding: 0.5rem 0.7rem; font-size: 0.95rem; min-width: 12rem; }
+    .sim-run { align-self: flex-end; }
+    .sim-result { font-size: 0.9rem; }
+    .sim-row { display: flex; justify-content: space-between; gap: 1.5rem; padding: 0.4rem 0;
+               border-bottom: 1px solid rgba(255,255,255,0.07); }
+    .sim-k { color: var(--muted); white-space: nowrap; }
+    .sim-v { color: var(--fg); font-family: ui-monospace, monospace; text-align: right; word-break: break-all; }
+    .sim-v.ok { color: #5ad19a; } .sim-v.bad { color: #ff8e8e; }
+    .sim-note { color: var(--dim); font-size: 0.8rem; margin: 0.9rem 0 0; }
+    /* comparison table: one row per algorithm, one column per target precision */
+    .acc-table { width: 100%; border-collapse: collapse; margin: 0.2rem 0 1.7rem; font-size: 0.88rem; }
+    .acc-table th, .acc-table td { padding: 0.55rem 0.7rem; text-align: left;
+                                   border-bottom: 1px solid rgba(255,255,255,0.08); vertical-align: top; }
+    .acc-table thead th { color: var(--muted); font-weight: 500; letter-spacing: 0.03em;
+                          border-bottom: 1px solid var(--line); }
+    .acc-table .acc-name { color: var(--fg); white-space: nowrap; }
+    .acc-table .acc-mark { display: inline-block; width: 1.2rem; font-weight: 600; }
+    .acc-table .acc-ok .acc-mark { color: #5ad19a; }
+    .acc-table .acc-bad .acc-mark { color: #ff8e8e; }
+    .acc-table .acc-err { color: var(--muted); font-family: ui-monospace, monospace; font-size: 0.82rem; }
+    /* per-target summaries + written conclusions */
+    .acc-summaries { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+                     gap: 1.1rem; margin-bottom: 1.4rem; }
+    .acc-sum h4, .acc-concl h4 { margin: 0 0 0.4rem; font-weight: 500; font-size: 0.98rem; }
+    .acc-concl p { color: #c8cfde; font-size: 0.9rem; line-height: 1.55; margin: 0 0 0.7rem; }
   </style>
 </head>
 <body>
-  <canvas id="stars"></canvas>
-  <canvas id="orrery"></canvas>
+  <header class="observatory">
+    <canvas id="stars"></canvas>
+    <canvas id="orrery"></canvas>
 
-  <div class="hud">
-    <h1>The Convergence Orrery</h1>
-    <p class="sub">Seven algorithms orbiting &pi;</p>
-  </div>
+    <div class="hud">
+      <h1>The Convergence Orrery</h1>
+      <p class="sub">Seven algorithms orbiting &pi;</p>
+    </div>
 
-  <aside id="dossier"></aside>
-  <p class="status" id="status"></p>
+    <aside id="dossier"></aside>
+    <p class="status" id="status"></p>
+    <div class="scroll-cue">Pi Simulator below &darr;</div>
+  </header>
+
+  <main class="content">
+    <section id="simulator" class="sim-section">
+      <h2 class="sim-title">Pi Simulator</h2>
+      <p class="sim-lead">Pick an algorithm and a target precision, then estimate &pi; and read the
+         estimate against the true value, its absolute and relative error, the effort spent, the
+         runtime, and whether the requested precision was actually reached.</p>
+      <div class="sim-controls">
+        <label>Algorithm<select id="sim-estimator"></select></label>
+        <label>Precision
+          <select id="sim-digits">
+            <option value="8">8 digits</option>
+            <option value="16">16 digits</option>
+            <option value="32">32 digits</option>
+          </select>
+        </label>
+        <button type="button" id="sim-run" class="tbtn sim-run">Run Simulation</button>
+      </div>
+      <div id="sim-result" class="sim-result"></div>
+    </section>
+
+    <section class="sim-section">
+      <h2 class="sim-title">Accuracy Comparison</h2>
+      <p class="sim-lead">Run every algorithm at 8, 16 and 32 digits and compare them side by side:
+         which reach each precision, how much effort and time each needs, and which are the most
+         accurate &mdash; followed by a short written summary of the findings.</p>
+      <button type="button" id="sim-accuracy" class="tbtn">Accuracy Comparison</button>
+      <div id="sim-accuracy-result" class="sim-result"></div>
+    </section>
+  </main>
 
   <script>
     // The Convergence Orrery -- a Canvas observatory (no charting library). Powered by the
@@ -123,9 +203,9 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
     var hovered = -1;
     var lastMouse = null;
 
-    var starsCanvas, starsCtx, orreryCanvas, octx, dossier, statusEl;
+    var starsCanvas, starsCtx, orreryCanvas, octx, dossier, statusEl, obsEl;
     var stars = [];
-    var cx = 0, cy = 0, maxR = 0, dpr = 1;
+    var cx = 0, cy = 0, maxR = 0, dpr = 1, viewW = 0, viewH = 0;
     var t0 = 0, raf = null;
 
     function hexA(hex, a) {
@@ -135,7 +215,8 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
 
     // ---- sizing / starfield (responsive) --------------------------------------
     function fit() {
-      var w = window.innerWidth, h = window.innerHeight;
+      var w = obsEl.clientWidth, h = obsEl.clientHeight;   // size to the observatory hero, not the page
+      viewW = w; viewH = h;
       dpr = window.devicePixelRatio || 1;
       [starsCanvas, orreryCanvas].forEach(function (cv) {
         cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
@@ -239,7 +320,7 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
     function frame(ts) {
       if (!t0) { t0 = ts; }
       var t = (ts - t0) / 1000;
-      var w = window.innerWidth, h = window.innerHeight;
+      var w = viewW, h = viewH;
       octx.clearRect(0, 0, w, h);
 
       // re-evaluate hover each frame so it tracks the moving bodies under a still cursor
@@ -343,7 +424,135 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
     function closeDossier() { dossier.classList.remove("open"); }
 
     // ---- boot -----------------------------------------------------------------
+    // ---- simulator (uses /api/simulate and /api/accuracy; observatory unaffected) ----
+    function populateSimSelect() {
+      var sel = document.getElementById("sim-estimator");
+      sel.innerHTML = "";
+      for (var i = 0; i < worlds.length; i++) {
+        var o = document.createElement("option");
+        o.value = worlds[i].name; o.textContent = worlds[i].name;
+        sel.appendChild(o);
+      }
+    }
+
+    function kvRow(label, value, cls) {
+      var r = document.createElement("div"); r.className = "sim-row";
+      var k = document.createElement("span"); k.className = "sim-k"; k.textContent = label;
+      var v = document.createElement("span"); v.className = "sim-v" + (cls ? " " + cls : "");
+      v.textContent = (value === null || value === undefined) ? "—" : value;
+      r.appendChild(k); r.appendChild(v); return r;
+    }
+
+    function renderSimResult(d) {
+      var el = document.getElementById("sim-result");
+      el.innerHTML = "";
+      el.appendChild(kvRow("Estimated π", d.estimate));
+      el.appendChild(kvRow("Actual π", d.actual_pi));
+      el.appendChild(kvRow("Requested precision", d.requested_digits + " digits"));
+      el.appendChild(kvRow("Absolute error", d.absolute_error));
+      el.appendChild(kvRow("Relative error", d.relative_error));
+      el.appendChild(kvRow("Effort used", d.effort + " " + d.effort_unit));
+      el.appendChild(kvRow("Runtime", (d.runtime_seconds * 1000).toFixed(2) + " ms"));
+      el.appendChild(kvRow("Reached precision", d.success ? "yes" : "no", d.success ? "ok" : "bad"));
+    }
+
+    function runSimulation() {
+      var name = document.getElementById("sim-estimator").value;
+      var digits = document.getElementById("sim-digits").value;
+      var el = document.getElementById("sim-result");
+      var btn = document.getElementById("sim-run");
+      el.textContent = "Running…"; btn.disabled = true;
+      fetch("/api/simulate?estimator=" + encodeURIComponent(name) + "&digits=" + encodeURIComponent(digits))
+        .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+        .then(function (res) {
+          if (!res.ok) { el.textContent = (res.j && res.j.error) || "Simulation failed"; return; }
+          renderSimResult(res.j);
+        })
+        .catch(function (err) { el.textContent = "Simulation failed: " + err.message; })
+        .then(function () { btn.disabled = false; });
+    }
+
+    function renderAccuracy(a) {
+      var el = document.getElementById("sim-accuracy-result");
+      el.innerHTML = "";
+
+      // Group the flat rows by algorithm (first-seen order) and by precision, so the
+      // comparison reads as one row per algorithm with a column per target precision.
+      var names = [], byName = {};
+      for (var i = 0; i < a.rows.length; i++) {
+        var row = a.rows[i];
+        if (!byName[row.estimator]) { byName[row.estimator] = {}; names.push(row.estimator); }
+        byName[row.estimator][row.requested_digits] = row;
+      }
+
+      var table = document.createElement("table"); table.className = "acc-table";
+      var thead = document.createElement("thead"), htr = document.createElement("tr");
+      var hAlgo = document.createElement("th"); hAlgo.textContent = "Algorithm"; htr.appendChild(hAlgo);
+      for (var t = 0; t < a.targets.length; t++) {
+        var th = document.createElement("th"); th.textContent = a.targets[t] + " digits"; htr.appendChild(th);
+      }
+      thead.appendChild(htr); table.appendChild(thead);
+
+      var tbody = document.createElement("tbody");
+      for (var n = 0; n < names.length; n++) {
+        var tr = document.createElement("tr");
+        var nameTd = document.createElement("td"); nameTd.className = "acc-name";
+        nameTd.textContent = names[n]; tr.appendChild(nameTd);
+        for (var c = 0; c < a.targets.length; c++) {
+          var rec = byName[names[n]][a.targets[c]];
+          var td = document.createElement("td");
+          if (rec) {
+            td.className = rec.success ? "acc-ok" : "acc-bad";
+            var mark = document.createElement("span"); mark.className = "acc-mark";
+            mark.textContent = rec.success ? "✓" : "✗";
+            var err = document.createElement("span"); err.className = "acc-err";
+            err.textContent = rec.absolute_error;
+            td.appendChild(mark); td.appendChild(err);
+          } else {
+            td.textContent = "—";
+          }
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody); el.appendChild(table);
+
+      // Per-target summaries: winners are chosen among the runs that reached the target
+      // (fastest / slowest / least / most effort), plus best/worst accuracy over all runs.
+      var sums = document.createElement("div"); sums.className = "acc-summaries";
+      for (var t2 = 0; t2 < a.targets.length; t2++) {
+        var d = a.targets[t2], s = a.summaries[String(d)];
+        var block = document.createElement("div"); block.className = "acc-sum";
+        var h = document.createElement("h4"); h.textContent = d + " digits"; block.appendChild(h);
+        block.appendChild(kvRow("Fastest", s.fastest));
+        block.appendChild(kvRow("Slowest", s.slowest));
+        block.appendChild(kvRow("Least effort", s.least_effort));
+        block.appendChild(kvRow("Most effort", s.most_effort));
+        block.appendChild(kvRow("Best accuracy", s.best_accuracy));
+        block.appendChild(kvRow("Worst accuracy", s.worst_accuracy));
+        sums.appendChild(block);
+      }
+      el.appendChild(sums);
+
+      var concl = document.createElement("div"); concl.className = "acc-concl";
+      var ch = document.createElement("h4"); ch.textContent = "Conclusions"; concl.appendChild(ch);
+      for (var k = 0; k < a.conclusions.length; k++) {
+        var p = document.createElement("p"); p.textContent = a.conclusions[k]; concl.appendChild(p);
+      }
+      el.appendChild(concl);
+    }
+
+    function runAccuracy() {
+      var el = document.getElementById("sim-accuracy-result");
+      var btn = document.getElementById("sim-accuracy");
+      el.textContent = "Analysing every algorithm at 8, 16 and 32 digits…"; btn.disabled = true;
+      fetch("/api/accuracy").then(function (r) { return r.json(); }).then(renderAccuracy)
+        .catch(function (err) { el.textContent = "Analysis failed: " + err.message; })
+        .then(function () { btn.disabled = false; });
+    }
+
     function init() {
+      obsEl = document.querySelector(".observatory");
       starsCanvas = document.getElementById("stars");
       orreryCanvas = document.getElementById("orrery");
       starsCtx = starsCanvas.getContext("2d");
@@ -364,6 +573,8 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
         if (i >= 0) { showDossier(bodies[i].name); } else { closeDossier(); }
       });
       window.addEventListener("resize", fit);
+      document.getElementById("sim-run").addEventListener("click", runSimulation);
+      document.getElementById("sim-accuracy").addEventListener("click", runAccuracy);
 
       fit();                                   // size canvases + draw the starfield now
       raf = requestAnimationFrame(frame);      // pi + starfield animate immediately
@@ -373,6 +584,7 @@ _DASHBOARD_TEMPLATE = """<!doctype html>
         .then(function (r) { return r.json(); })
         .then(function (data) {
           worlds = data.estimators;
+          populateSimSelect();
           return Promise.all(worlds.map(function (e) {
             return fetch("/api/convergence?estimator=" + encodeURIComponent(e.name) + "&view=orbital")
               .then(function (r) { return r.json(); })
@@ -510,6 +722,34 @@ def create_app(config: dict | None = None) -> Flask:
             }, 404
         return {"estimator": name, "view": view, **_convergence_payload(chartable[name], view)}
 
+    @app.get("/api/simulate")
+    def api_simulate():
+        """Run one estimator to a target precision (8, 16, or 32 digits).
+
+        Thin adapter: validate, then call the simulator (which reuses the engine) and
+        return its result. Validation order: a missing estimator or a non-{8,16,32}
+        digits is 400; a well-formed request naming an unknown estimator is 404.
+        """
+        name = request.args.get("estimator", "")
+        if not name:
+            return {"error": "query parameter 'estimator' is required"}, 400
+        digits_raw = request.args.get("digits", "")
+        try:
+            digits = int(digits_raw)
+        except ValueError:
+            return {"error": "query parameter 'digits' must be an integer (8, 16, or 32)"}, 400
+        if digits not in TARGETS:
+            return {"error": "digits must be one of 8, 16, 32", "valid_digits": list(TARGETS)}, 400
+        chartable = {c.name: c for c in all_estimators()}
+        if name not in chartable:
+            return {"error": f"unknown estimator {name!r}", "valid_estimators": sorted(chartable)}, 404
+        return simulate_one(name, digits)
+
+    @app.get("/api/accuracy")
+    def api_accuracy():
+        """Compare every estimator at 8, 16, and 32 digits, with written conclusions."""
+        return accuracy_analysis()
+
     return app
 
 
@@ -534,6 +774,7 @@ if __name__ == "__main__":
     body = r.get_data(as_text=True)
     for marker in (
         "<title>The Convergence Orrery</title>",
+        'class="observatory"',                   # the observatory is preserved, now a hero section
         'id="stars"', 'id="orrery"',            # the two canvas layers (starfield + orrery)
         "getContext",                            # HTML5 Canvas 2D rendering
         "requestAnimationFrame",                 # the animation loop
@@ -542,6 +783,16 @@ if __name__ == "__main__":
         "fillText",                              # glowing pi glyph + algorithm labels
         "/api/estimators",                       # roster + dossier content (one call)
         "view=orbital",                          # convergence data reused (r[] -> lane + speed)
+        "Pi Simulator", 'id="simulator"', "sim-section",          # the visible simulator section
+        'id="sim-estimator"', 'id="sim-digits"', 'id="sim-run"',  # algorithm + precision + run
+        "Run Simulation",                        # the run control's label
+        '<option value="8">', '<option value="16">', '<option value="32">',  # the 8/16/32 choices
+        'id="sim-result"',                       # where the seven result fields render
+        "Accuracy Comparison",                   # the comparison section + button label
+        'id="sim-accuracy"', 'id="sim-accuracy-result"',          # comparison trigger + output
+        "acc-table",                             # the comparison table the script builds
+        "/api/simulate", "/api/accuracy",        # the endpoints the page calls
+        "runSimulation", "renderAccuracy",       # simulator + comparison wiring
     ):
         assert marker in body, marker
     for absent in ("cdn.plot.ly", "Plotly.react", "Plotly.newPlot", "scatterpolar"):
@@ -628,6 +879,37 @@ if __name__ == "__main__":
     assert client.get("/api/convergence?estimator=Archimedes&view=cartesian").get_json()["figure"] == direct_cart
     assert client.get("/api/convergence?estimator=Archimedes&view=orbital").get_json()["figure"] == direct_orb
 
+    # 13. Simulate endpoint: a valid request returns the full result contract.
+    r = client.get("/api/simulate?estimator=" + cat[0]["name"] + "&digits=8")
+    assert r.status_code == 200, r.status_code
+    assert "application/json" in r.content_type, r.content_type
+    sim = r.get_json()
+    sim_keys = {"estimator", "effort_unit", "requested_digits", "estimate", "actual_pi",
+                "absolute_error", "relative_error", "effort", "runtime_seconds", "success"}
+    assert set(sim) == sim_keys, set(sim) ^ sim_keys
+    assert sim["estimator"] == cat[0]["name"] and sim["requested_digits"] == 8
+    assert isinstance(sim["success"], bool) and isinstance(sim["effort"], int)
+    assert isinstance(sim["runtime_seconds"], (int, float))
+
+    # 14. Simulate validation: missing estimator -> 400, bad digits -> 400, unknown -> 404.
+    assert client.get("/api/simulate?digits=8").status_code == 400
+    assert client.get("/api/simulate?estimator=" + cat[0]["name"] + "&digits=10").status_code == 400
+    assert client.get("/api/simulate?estimator=Squircle&digits=8").status_code == 404
+
+    # 15. Accuracy endpoint: targets 8/16/32, one row per (estimator, target), conclusions.
+    r = client.get("/api/accuracy")
+    assert r.status_code == 200, r.status_code
+    acc = r.get_json()
+    assert acc["targets"] == [8, 16, 32]
+    assert set(acc["summaries"]) == {"8", "16", "32"}
+    assert len(acc["rows"]) == len(cat) * 3
+    for d in ("8", "16", "32"):
+        s = acc["summaries"][d]
+        assert {"fastest", "slowest", "least_effort", "most_effort",
+                "best_accuracy", "worst_accuracy"} <= set(s)
+        assert s["best_accuracy"] in [e["name"] for e in cat]
+    assert isinstance(acc["conclusions"], list) and len(acc["conclusions"]) >= 3
+
     names = [e["name"] for e in cat]
     print("web.py: all sanity checks passed")
     print("  GET /health             -> 200  {'status': 'ok'}")
@@ -635,3 +917,5 @@ if __name__ == "__main__":
     print(f"  GET /api/estimators     -> 200  JSON ({len(cat)} estimators)")
     print("  GET /api/convergence    -> 200  cartesian=scatter(log/log), orbital=scatterpolar(log r)")
     print("  /api/convergence errors -> missing=400, bad view=400, unknown=404")
+    print(f"  GET /api/simulate       -> 200  {sim['estimator']} @ 8 digits (success={sim['success']})")
+    print(f"  GET /api/accuracy       -> 200  {len(acc['rows'])} rows, {len(acc['conclusions'])} conclusions")
